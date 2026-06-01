@@ -1,0 +1,12 @@
+{
+  "name": "sinch-sms-conversation-processor",
+  "version": "1.0.0",
+  "dependencies": {
+    "@aws-sdk/client-sqs": "3.821.0"
+  },
+  "devDependencies": {
+    "@types/aws-lambda": "^8.10.149",
+    "@types/node": "^20.17.57",
+    "typescript": "^5.8.3"
+  }
+}

@@ -1,0 +1,131 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: Two-way SMS conversations from AWS Lambda with the Sinch Conversation API (Python)
+
+Parameters:
+  SinchRegion:
+    Type: String
+    Default: us
+    AllowedValues: [us, eu]
+  SinchProjectId:
+    Type: String
+  SinchAppId:
+    Type: String
+  SinchSmsSender:
+    Type: String
+  SinchWebhookSecretParam:
+    Type: String
+    Default: /sinch/conversation-webhook-secret
+  SinchAccessKeyParam:
+    Type: String
+    Default: /sinch/access-key
+  SinchAccessKeySecretParam:
+    Type: String
+    Default: /sinch/access-key-secret
+
+Globals:
+  Function:
+    MemorySize: 256
+
+Resources:
+
+  InboundDLQ:
+    Type: AWS::SQS::Queue
+
+  OutboundDLQ:
+    Type: AWS::SQS::Queue
+
+  InboundMessageQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      VisibilityTimeout: 360  # 6x the ProcessorFunction timeout (AWS recommendation)
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt InboundDLQ.Arn
+        maxReceiveCount: 3
+
+  OutboundMessageQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      VisibilityTimeout: 60  # 6x the SenderFunction timeout (AWS recommendation)
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt OutboundDLQ.Arn
+        maxReceiveCount: 3
+
+  SenderFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: python3.13
+      Handler: handler.handler
+      CodeUri: sender/
+      Timeout: 10
+      Environment:
+        Variables:
+          SINCH_REGION: !Ref SinchRegion
+          SINCH_PROJECT_ID: !Ref SinchProjectId
+          SINCH_APP_ID: !Ref SinchAppId
+          SINCH_SMS_SENDER: !Ref SinchSmsSender
+          SINCH_ACCESS_KEY_PARAM: !Ref SinchAccessKeyParam
+          SINCH_ACCESS_KEY_SECRET_PARAM: !Ref SinchAccessKeySecretParam
+      Events:
+        OutboundQueue:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt OutboundMessageQueue.Arn
+            BatchSize: 1
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource:
+                - !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SinchAccessKeyParam}"
+                - !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SinchAccessKeySecretParam}"
+
+  WebhookFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: python3.13
+      Handler: handler.handler
+      CodeUri: webhook/
+      Timeout: 10
+      FunctionUrlConfig:
+        AuthType: NONE
+      Environment:
+        Variables:
+          SINCH_WEBHOOK_SECRET_PARAM: !Ref SinchWebhookSecretParam
+          QUEUE_URL: !Ref InboundMessageQueue
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: ssm:GetParameter
+              Resource:
+                - !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SinchWebhookSecretParam}"
+        - SQSSendMessagePolicy:
+            QueueName: !GetAtt InboundMessageQueue.QueueName
+
+  ProcessorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: python3.13
+      Handler: handler.handler
+      CodeUri: processor/
+      Timeout: 60
+      Environment:
+        Variables:
+          OUTBOUND_QUEUE_URL: !Ref OutboundMessageQueue
+      Events:
+        InboundQueue:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt InboundMessageQueue.Arn
+            BatchSize: 1
+      Policies:
+        - SQSSendMessagePolicy:
+            QueueName: !GetAtt OutboundMessageQueue.QueueName
+
+Outputs:
+  WebhookUrl:
+    Description: Register this URL as your Sinch webhook target
+    Value: !GetAtt WebhookFunctionUrl.FunctionUrl
+  OutboundQueueUrl:
+    Description: Send a message to this queue to initiate an outbound SMS
+    Value: !Ref OutboundMessageQueue
